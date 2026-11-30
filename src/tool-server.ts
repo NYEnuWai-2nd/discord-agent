@@ -3,11 +3,26 @@ import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { formatSearchResults, formatTopicList, loadTopicStore, markTopicUsed, searchRealtime } from './topics.ts';
+import { fetchXPosts, fetchXProfile, formatXPosts, formatXProfile, normalizeHandle } from './x-api.ts';
 
-/** search_x の回数制限（外部サービスに負担をかけないため） */
-const SEARCH_X_WINDOW_MS = 10 * 60_000;
-const SEARCH_X_MAX_PER_WINDOW = 10;
-const searchXCalls: number[] = [];
+/** X 関係のツール（search_x / x_profile / x_posts）の回数制限（外部サービスに負担をかけないため） */
+const X_WINDOW_MS = 10 * 60_000;
+const X_MAX_PER_WINDOW = 10;
+const xCalls: number[] = [];
+
+/** テスト用: 回数制限の記録を消す */
+export function resetXQuotaForTest(): void {
+  xCalls.length = 0;
+}
+
+function takeXQuota(): void {
+  const now = Date.now();
+  while (xCalls.length > 0 && now - xCalls[0]! > X_WINDOW_MS) xCalls.shift();
+  if (xCalls.length >= X_MAX_PER_WINDOW) {
+    throw new Error('X の検索・取得は合わせて 10 分に 10 回までです。少し待ってから、または今ある情報で答える');
+  }
+  xCalls.push(now);
+}
 import type { BotConfig } from './config.ts';
 import type { DiscordTools } from './discord.ts';
 import { toolShapes } from './tool-schemas.ts';
@@ -121,16 +136,21 @@ const TOOL_HANDLERS: Record<string, ToolHandler> = {
     const query = args.query.replace(/\s+/g, ' ').trim();
     if (!query) throw new Error('検索語が空です');
     if (query.length > 100) throw new Error('検索語は 100 字まで');
-    const now = Date.now();
-    while (searchXCalls.length > 0 && now - searchXCalls[0]! > SEARCH_X_WINDOW_MS) searchXCalls.shift();
-    if (searchXCalls.length >= SEARCH_X_MAX_PER_WINDOW) {
-      throw new Error('X の検索は 10 分に 10 回までです。少し待ってから、または今ある情報で答える');
-    }
-    searchXCalls.push(now);
+    takeXQuota();
     const order = args.order ?? 'top';
     const limit = Math.min(20, Math.max(1, Math.trunc(args.limit ?? 10)));
     const posts = await searchRealtime(query, { order, count: limit }, ctx.fetchFn);
     return formatSearchResults(query, order, posts);
+  }),
+  x_profile: makeHandler(z.object(toolShapes.x_profile), async (ctx, args) => {
+    normalizeHandle(args.account);
+    takeXQuota();
+    return formatXProfile(await fetchXProfile(args.account, ctx.fetchFn));
+  }),
+  x_posts: makeHandler(z.object(toolShapes.x_posts), async (ctx, args) => {
+    const handle = normalizeHandle(args.account);
+    takeXQuota();
+    return formatXPosts(handle, await fetchXPosts(handle, args.limit ?? 10, ctx.fetchFn));
   }),
   list_topics: makeHandler(z.object(toolShapes.list_topics), async (ctx) => {
     if (!ctx.stateDir) throw new Error('ネタ帳が設定されていません');

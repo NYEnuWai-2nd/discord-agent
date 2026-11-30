@@ -87,6 +87,13 @@ export const toolShapes = {
     note: z.string().describe('Note to append to description (single line, max 150 chars)'),
   },
   list_models: {},
+  x_profile: {
+    account: z.string().describe('X account ID (@name, name, or profile URL)'),
+  },
+  x_posts: {
+    account: z.string().describe('X account ID (@name, name, or profile URL)'),
+    limit: z.number().optional().describe('Number of recent posts (default 10, max 20)'),
+  },
   list_topics: {},
   search_x: {
     query: z.string().describe('Search words (general terms only; max 100 chars)'),

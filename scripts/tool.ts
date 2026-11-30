@@ -32,6 +32,8 @@ export const HELP_TEXT = [
   '  add_person           --name <name> --user_id <id|不明> --description <text>',
   '  note_person          --user_id <id> --note <text>',
   '  search_x             --query <語> [--order top|latest] [--limit <n>]（X の投稿を検索）',
+  '  x_profile            --account <@ID>（X のアカウントのプロフィール）',
+  '  x_posts              --account <@ID> [--limit <n>]（そのアカウントの最近の投稿）',
   '  list_topics          （ネタ帳の未使用の話題）',
   '  use_topic            --id <topic_id>',
   '  list_models',
