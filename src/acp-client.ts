@@ -546,7 +546,8 @@ export class AcpClient {
   }
 
   /** 1 ターン分のプロンプトを送り、`stopReason` を返す */
-  async prompt(text: string): Promise<{ stopReason: string }> {
+  /** 1 ターン送り、終わったら停止理由とエージェントの返答の文章（output）を返す */
+  async prompt(text: string): Promise<{ stopReason: string; output: string }> {
     if (!this.sessionId || this.exited || !this.proc) {
       throw new Error('ACP セッションが開始されていません');
     }
@@ -605,6 +606,7 @@ export class AcpClient {
       const result = await responsePromise;
       return {
         stopReason: typeof result.stopReason === 'string' ? result.stopReason : 'end_turn',
+        output: this.turnOutput,
       };
     } finally {
       if (promptTimer !== undefined) clearTimeout(promptTimer);

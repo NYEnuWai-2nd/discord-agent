@@ -2,6 +2,12 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { formatSearchResults, formatTopicList, loadTopicStore, markTopicUsed, searchRealtime } from './topics.ts';
+
+/** search_x の回数制限（外部サービスに負担をかけないため） */
+const SEARCH_X_WINDOW_MS = 10 * 60_000;
+const SEARCH_X_MAX_PER_WINDOW = 10;
+const searchXCalls: number[] = [];
 import type { BotConfig } from './config.ts';
 import type { DiscordTools } from './discord.ts';
 import { toolShapes } from './tool-schemas.ts';
@@ -18,6 +24,10 @@ export type ToolRequestContext = {
   workspace?: string;
   getConfig?: () => BotConfig;
   modelControl?: ModelControl;
+  /** ネタ帳（topics.json）の置き場所 */
+  stateDir?: string;
+  /** テスト用に差し替える fetch */
+  fetchFn?: typeof fetch;
 };
 
 type ToolHandler = (
@@ -106,6 +116,29 @@ const TOOL_HANDLERS: Record<string, ToolHandler> = {
   note_person: makeHandler(z.object(toolShapes.note_person), (ctx, args) => {
     const workspace = requireWorkspace(ctx);
     return notePerson({ workspace }, args);
+  }),
+  search_x: makeHandler(z.object(toolShapes.search_x), async (ctx, args) => {
+    const query = args.query.replace(/\s+/g, ' ').trim();
+    if (!query) throw new Error('検索語が空です');
+    if (query.length > 100) throw new Error('検索語は 100 字まで');
+    const now = Date.now();
+    while (searchXCalls.length > 0 && now - searchXCalls[0]! > SEARCH_X_WINDOW_MS) searchXCalls.shift();
+    if (searchXCalls.length >= SEARCH_X_MAX_PER_WINDOW) {
+      throw new Error('X の検索は 10 分に 10 回までです。少し待ってから、または今ある情報で答える');
+    }
+    searchXCalls.push(now);
+    const order = args.order ?? 'top';
+    const limit = Math.min(20, Math.max(1, Math.trunc(args.limit ?? 10)));
+    const posts = await searchRealtime(query, { order, count: limit }, ctx.fetchFn);
+    return formatSearchResults(query, order, posts);
+  }),
+  list_topics: makeHandler(z.object(toolShapes.list_topics), async (ctx) => {
+    if (!ctx.stateDir) throw new Error('ネタ帳が設定されていません');
+    return formatTopicList(loadTopicStore(ctx.stateDir));
+  }),
+  use_topic: makeHandler(z.object(toolShapes.use_topic), async (ctx, args) => {
+    if (!ctx.stateDir) throw new Error('ネタ帳が設定されていません');
+    return markTopicUsed(ctx.stateDir, args.id.trim());
   }),
   list_models: makeHandler(z.object(toolShapes.list_models), async (ctx) => {
     if (!ctx.modelControl) {
@@ -220,6 +253,7 @@ export function startToolServer(opts: {
         workspace: opts.workspace,
         getConfig: opts.getConfig,
         modelControl: opts.modelControl,
+        stateDir: opts.stateDir,
       });
       if (opts.onToolCall) {
         const ms = performance.now() - startMs;

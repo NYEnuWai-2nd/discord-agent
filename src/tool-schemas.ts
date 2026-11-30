@@ -87,6 +87,15 @@ export const toolShapes = {
     note: z.string().describe('Note to append to description (single line, max 150 chars)'),
   },
   list_models: {},
+  list_topics: {},
+  search_x: {
+    query: z.string().describe('Search words (general terms only; max 100 chars)'),
+    order: z.enum(['top', 'latest']).optional().describe('top = popular (default), latest = newest'),
+    limit: z.number().optional().describe('Number of posts (default 10, max 20)'),
+  },
+  use_topic: {
+    id: z.string().describe('Topic ID shown in the topic list'),
+  },
   set_model: {
     chat_id: z.string().describe('Discord channel ID where the instruction message was sent'),
     message_id: z.string().describe('Discord message ID instructing the model change'),

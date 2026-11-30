@@ -11,7 +11,12 @@ export type AcpBrainInboundItem = {
 
 export type AcpBrainItem =
   | AcpBrainInboundItem
-  | { kind: 'patrol'; channels: Array<{ chatId: string; history: string }> }
+  | {
+      kind: 'patrol';
+      channels: Array<{ chatId: string; history: string }>;
+      /** 巡回の後ろに添える節（ネタ帳の見出し、静かなときの話題振りなど） */
+      notes?: string[];
+    }
   | JournalItem;
 
 export type AcpBrainOptions = {
@@ -134,6 +139,9 @@ export function formatAcpPrompt(
     for (const ch of itemOrBatch.channels) {
       lines.push(`--- chat_id=${ch.chatId} ---`);
       lines.push(ch.history);
+    }
+    for (const note of itemOrBatch.notes ?? []) {
+      lines.push(note);
     }
     body = lines.join('\n');
   } else if (itemOrBatch.kind === 'journal') {

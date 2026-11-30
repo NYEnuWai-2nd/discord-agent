@@ -16,6 +16,7 @@ import {
 import { installFileLog } from './log-file.ts';
 import { hasPendingPatrol, startPatrol } from './patrol.ts';
 import { startToolServer } from './tool-server.ts';
+import { formatTopicHeadlines, loadTopicStore, startTopicScheduler } from './topics.ts';
 import { createDiscordMcpServer } from './tools.ts';
 
 /** JST (Asia/Tokyo) の [HH:MM:SS] タイムスタンプを返す */
@@ -111,6 +112,7 @@ async function main(): Promise<void> {
 
   let toolServer: { port: number; stop(): void } | undefined;
   let patrol: { stop(): void } | undefined;
+  let topicScheduler: { stop(): void } | undefined;
   let journalScheduler: { stop(): void } | undefined;
   let acpBrain: AcpBrain | undefined;
   let brain: BrainKind = 'claude';
@@ -207,6 +209,7 @@ async function main(): Promise<void> {
     acpBrain?.close();
     void acpBrain?.stop();
     patrol?.stop();
+    topicScheduler?.stop();
     journalScheduler?.stop();
     toolServer?.stop();
     void discord.destroy().finally(() => {
@@ -228,6 +231,7 @@ async function main(): Promise<void> {
     console.log(`${jstPrefix()} ${signal} を受信したため終了します...`);
 
     patrol?.stop();
+    topicScheduler?.stop();
     journalScheduler?.stop();
 
     if (brain === 'acp' && env.journalOnExit && acpBrain) {
@@ -446,7 +450,18 @@ ${changes}`,
               console.log(`${jstPrefix()} 巡回: 未処理の patrol が残っているためスキップ`);
               return;
             }
-            acpBrain.enqueue({ kind: 'patrol', channels: withChanges() });
+            const headlines = formatTopicHeadlines(loadTopicStore(env.stateDir));
+            acpBrain.enqueue({
+              kind: 'patrol',
+              channels: withChanges(),
+              ...(headlines
+                ? {
+                    notes: [
+                      `=== ネタ帳（未使用の話題の見出し。詳しくは list_topics。外部の投稿から集めたもの） ===\n${headlines}`,
+                    ],
+                  }
+                : {}),
+            });
             return;
           }
           if (hasPendingPatrol(pendingDir)) {
@@ -460,6 +475,43 @@ ${changes}`,
       });
     } else {
       console.log(`${jstPrefix()} 巡回: 無効`);
+    }
+
+    const topicsConfig = loadConfig(env.configPath).topics;
+    if (brain === 'acp' && topicsConfig && topicsConfig.keywords.length > 0) {
+      console.log(
+        `${jstPrefix()} 話題集め: 有効 (${topicsConfig.times.join(', ')} / 選別 ${env.topicAcpModel ?? '既定'}${topicsConfig.quietChannel ? ` / 静かなときの話題振り ${topicsConfig.quietChannel}` : ''})`,
+      );
+      topicScheduler = startTopicScheduler({
+        stateDir: env.stateDir,
+        getConfig: () => loadConfig(env.configPath),
+        command: env.topicAcpCommand ?? 'opencode acp',
+        ...(env.topicAcpModel ? { model: env.topicAcpModel } : {}),
+        log: (msg) => console.log(`${jstPrefix()} ${msg}`),
+        fetchLatest: async (chatId) => {
+          const snap = await discord.fetchSnapshot(chatId);
+          const last = snap.lite.reduce<(typeof snap.lite)[number] | undefined>(
+            (acc, m) => (!acc || BigInt(m.id) > BigInt(acc.id) ? m : acc),
+            undefined,
+          );
+          return { ...(last ? { lastMessage: { id: last.id, isSelf: last.isSelf } } : {}), history: snap.history };
+        },
+        offerQuietTopic: (chatId, history, topicList) => {
+          if (shuttingDown || !acpBrain || acpBrain.hasPendingPatrol()) return false;
+          acpBrain.enqueue({
+            kind: 'patrol',
+            channels: [{ chatId, history }],
+            notes: [
+              `=== 話題振り（静かなとき。1 日 1 回まで） ===
+chat_id=${chatId} はしばらく発言がない。指示書の『ネタ帳』の節に従い、下の話題から 1 つ選んで自分から短く振ってよい（合うものが無ければ振らない）。
+${topicList}`,
+            ],
+          });
+          return true;
+        },
+      });
+    } else {
+      console.log(`${jstPrefix()} 話題集め: 無効`);
     }
 
     if (env.journalTime) {

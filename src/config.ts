@@ -34,7 +34,43 @@ export type BotConfig = {
   textChunkLimit: number;
   patrolChannels?: string[];
   modeAdmins: string[];
+  /** 話題集め（ネタ帳）。未設定なら無効 */
+  topics?: TopicsConfig;
 };
+
+/** 話題集め（ネタ帳）の設定 */
+export type TopicsConfig = {
+  /** Yahoo!リアルタイム検索に送る関心語（一般的な語だけにする） */
+  keywords: string[];
+  /** 集める時刻（JST、HH:MM） */
+  times: string[];
+  /** これ未満のいいね数の投稿は捨てる */
+  minLikes: number;
+  /** これ以上のいいね数なら「バズ」扱い（URL を貼ってよい） */
+  buzzLikes: number;
+  /** 投稿日からこの日数を過ぎた話題は消す */
+  maxAgeDays: number;
+  /** 静かなときに自分から話題を振ってよいチャンネル（未指定なら振らない） */
+  quietChannel?: string;
+  /** 最後の発言からこの分数たったら「静か」とみなす */
+  quietMinutes: number;
+  /** 静かなときに話題を振ってよい時間帯（JST、HH:MM-HH:MM） */
+  activeHours: string;
+};
+
+const topicsSchema = z.object({
+  keywords: z.array(z.string().min(1)).default([]),
+  times: z.array(z.string().regex(/^\d{2}:\d{2}$/)).default(['09:00', '15:00', '21:00']),
+  minLikes: z.number().finite().nonnegative().default(30),
+  buzzLikes: z.number().finite().nonnegative().default(1000),
+  maxAgeDays: z.number().finite().positive().default(7),
+  quietChannel: z.string().regex(/^\d+$/).optional(),
+  quietMinutes: z.number().finite().positive().default(180),
+  activeHours: z
+    .string()
+    .regex(/^\d{2}:\d{2}-\d{2}:\d{2}$/)
+    .default('10:00-23:00'),
+});
 
 const channelPolicySchema = z.object({
   requireMention: z.boolean().default(true),
@@ -56,6 +92,7 @@ const botConfigSchema = z.object({
     .transform((n) => Math.min(2000, Math.max(1, Math.trunc(n)))),
   patrolChannels: z.array(z.string()).default([]),
   modeAdmins: z.array(z.string()).default([]),
+  topics: topicsSchema.optional(),
 });
 
 /**
@@ -186,6 +223,10 @@ export type Env = {
   emojiView?: boolean;
   /** ログを {stateDir}/logs にも残すか（BOT_LOG_FILE、既定 1）。未指定は true 扱い */
   logFile?: boolean;
+  /** 話題の選別に使う ACP エージェントのコマンド（BOT_TOPIC_ACP_COMMAND、既定 opencode acp） */
+  topicAcpCommand?: string;
+  /** 話題の選別に使うモデル（BOT_TOPIC_ACP_MODEL、既定 opencode/deepseek-v4.1-flash-free） */
+  topicAcpModel?: string;
 };
 
 /** 頭脳モード */
@@ -354,6 +395,8 @@ export function loadEnv(env: Record<string, string | undefined> = process.env): 
     journalExitTimeoutSec,
     emojiView,
     logFile,
+    topicAcpCommand: env.BOT_TOPIC_ACP_COMMAND?.trim() || 'opencode acp',
+    topicAcpModel: env.BOT_TOPIC_ACP_MODEL?.trim() || 'opencode/deepseek-v4.1-flash-free',
   };
 }
 

@@ -17,5 +17,15 @@
   "chunkMode": "newline",
   "textChunkLimit": 2000,
   "patrolChannels": [],
-  "modeAdmins": ["987654321098765432"]
+  "modeAdmins": ["987654321098765432"],
+  "topics": {
+    "keywords": ["音ゲー", "Mac"],
+    "times": ["09:00", "15:00", "21:00"],
+    "minLikes": 30,
+    "buzzLikes": 1000,
+    "maxAgeDays": 7,
+    "quietChannel": "234567890123456789",
+    "quietMinutes": 180,
+    "activeHours": "10:00-23:00"
+  }
 }
