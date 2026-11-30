@@ -160,6 +160,30 @@ type SessionResumeOrLoadResult = {
   configOptions?: unknown;
 };
 
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+
+/** configOptions から思考レベル（effort）の select 項目を探す */
+export function effortOptionFromConfigOptions(
+  configOptions: unknown,
+): { configId: string; values: string[] } | undefined {
+  if (!Array.isArray(configOptions)) return undefined;
+  const found =
+    configOptions.find((o) => isObj(o) && o.category === 'thought_level' && o.type === 'select') ??
+    configOptions.find((o) => isObj(o) && o.id === 'effort' && o.type === 'select');
+  if (!isObj(found) || typeof found.id !== 'string') return undefined;
+  const values: string[] = [];
+  const walk = (list: unknown): void => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (!isObj(item)) continue;
+      if (typeof item.value === 'string') values.push(item.value);
+      if (Array.isArray(item.options)) walk(item.options);
+    }
+  };
+  walk(found.options);
+  return { configId: found.id, values };
+}
+
 /**
  * ACP の session config options（例: OpenCode）からモデル選択肢を取り出す。
  * category が "model"（無ければ id が "model"）の select 型を探し、グループ化された選択肢も平らにする。
@@ -168,7 +192,6 @@ export function modelsFromConfigOptions(
   configOptions: unknown,
 ): { configId: string; available: string[]; current?: string } | undefined {
   if (!Array.isArray(configOptions)) return undefined;
-  const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
   const opt =
     configOptions.find((o) => isObj(o) && o.category === 'model' && o.type === 'select') ??
     configOptions.find((o) => isObj(o) && o.id === 'model' && o.type === 'select');
@@ -201,6 +224,12 @@ export type AcpClientOptions = {
   cwd: string;
   stateDir: string;
   model?: string;
+  /** 思考の深さ（configOptions の category "thought_level" / id "effort" に設定する値。例: low） */
+  effort?: string;
+  /** 権限確認の判定。未指定ならすべて許可（allow_always 優先） */
+  decidePermission?: (toolCall: unknown) => { allow: boolean; reason: string };
+  /** 子プロセスに足す環境変数 */
+  childEnv?: Record<string, string>;
   promptTimeoutSec?: number;
   cancelGraceMs?: number;
   fresh?: boolean;
@@ -213,8 +242,16 @@ export type AcpStartResult = {
   isNewSession: boolean;
 };
 
-/** `session/request_permission` の選択肢から allow_always → allow_once → 先頭 の順で選ぶ */
-function pickPermissionOption(options: unknown): PermissionOption | undefined {
+/**
+ * `session/request_permission` の選択肢を選ぶ。
+ * - mode 'all': allow_always → allow_once → 先頭
+ * - mode 'once': allow_once → allow_always（その場限りで許可。always だとエージェント側で以後確認されなくなるため）
+ * - mode 'reject': reject_once → reject_always（無ければ undefined）
+ */
+function pickPermissionOption(
+  options: unknown,
+  mode: 'all' | 'once' | 'reject' = 'all',
+): PermissionOption | undefined {
   if (!Array.isArray(options) || options.length === 0) {
     return undefined;
   }
@@ -225,6 +262,12 @@ function pickPermissionOption(options: unknown): PermissionOption | undefined {
       typeof (o as Record<string, unknown>).optionId === 'string',
   );
   if (valid.length === 0) return undefined;
+  if (mode === 'reject') {
+    return valid.find((o) => o.kind === 'reject_once') ?? valid.find((o) => o.kind === 'reject_always');
+  }
+  if (mode === 'once') {
+    return valid.find((o) => o.kind === 'allow_once') ?? valid.find((o) => o.kind === 'allow_always');
+  }
   return (
     valid.find((o) => o.kind === 'allow_always') ??
     valid.find((o) => o.kind === 'allow_once') ??
@@ -264,6 +307,10 @@ export class AcpClient {
   private readonly cwd: string;
   private readonly stateDir: string;
   private readonly model?: string;
+  private readonly effort?: string;
+  private readonly decidePermission?: (toolCall: unknown) => { allow: boolean; reason: string };
+  private readonly childEnv?: Record<string, string>;
+  private configOptions: unknown;
   private readonly promptTimeoutMs: number;
   private readonly cancelGraceMs: number;
   private readonly fresh: boolean;
@@ -294,6 +341,9 @@ export class AcpClient {
     this.cwd = opts.cwd;
     this.stateDir = opts.stateDir;
     this.model = opts.model;
+    this.effort = opts.effort;
+    this.decidePermission = opts.decidePermission;
+    this.childEnv = opts.childEnv;
     const timeoutSec = opts.promptTimeoutSec ?? DEFAULT_PROMPT_TIMEOUT_SEC;
     this.promptTimeoutMs = Math.max(1, timeoutSec * 1000);
     this.cancelGraceMs = opts.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
@@ -323,7 +373,7 @@ export class AcpClient {
 
     const proc = Bun.spawn(this.argv, {
       cwd: this.cwd,
-      env: process.env,
+      env: this.childEnv ? { ...process.env, ...this.childEnv } : process.env,
       stdin: 'pipe',
       stdout: 'pipe',
       stderr: 'pipe',
@@ -409,6 +459,8 @@ export class AcpClient {
       }
     }
 
+    this.configOptions = configOptions;
+
     if (this.model && this.availableModels.length > 0) {
       const available = this.availableModels.includes(this.model);
       if (available) {
@@ -423,6 +475,7 @@ export class AcpClient {
         this.log(`警告: 指定モデル "${this.model}" は availableModels に含まれていません`);
       }
     }
+    await this.applyEffort();
 
     return {
       sessionId: this.sessionId,
@@ -436,11 +489,17 @@ export class AcpClient {
       throw new Error('ACP セッションが開始されていません');
     }
     if (this.modelConfigId) {
-      await this.request('session/set_config_option', {
+      const res = await this.request('session/set_config_option', {
         sessionId: this.sessionId,
         configId: this.modelConfigId,
         value: modelId,
       });
+      if (isObj(res) && Array.isArray(res.configOptions)) {
+        this.configOptions = res.configOptions;
+      }
+      this.currentModelId = modelId;
+      await this.applyEffort();
+      return;
     } else {
       await this.request('session/set_model', {
         sessionId: this.sessionId,
@@ -448,6 +507,34 @@ export class AcpClient {
       });
     }
     this.currentModelId = modelId;
+  }
+
+  /** 指定された effort を configOptions の思考レベル項目に設定する（項目が無い・値が無いときは警告だけ） */
+  private async applyEffort(): Promise<void> {
+    if (!this.effort || !this.sessionId) return;
+    const opt = effortOptionFromConfigOptions(this.configOptions);
+    if (!opt) {
+      this.log(`警告: このエージェントには effort の設定項目がないため "${this.effort}" を適用できません`);
+      return;
+    }
+    if (!opt.values.includes(this.effort)) {
+      this.log(`警告: effort "${this.effort}" はこのモデルで使えません。使えるもの: ${opt.values.join(', ')}`);
+      return;
+    }
+    try {
+      const res = await this.request('session/set_config_option', {
+        sessionId: this.sessionId,
+        configId: opt.configId,
+        value: this.effort,
+      });
+      if (isObj(res) && Array.isArray(res.configOptions)) {
+        this.configOptions = res.configOptions;
+      }
+      this.log(`ACP effort 設定: ${this.effort}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log(`警告: effort 設定 (${this.effort}) に失敗しました: ${msg}`);
+    }
   }
 
   /** 現在のモデル ID と利用可能なモデル ID 一覧を返す */
@@ -705,8 +792,27 @@ export class AcpClient {
     if (method === 'session/request_permission') {
       const obj =
         typeof params === 'object' && params !== null ? (params as Record<string, unknown>) : {};
-      const chosen = pickPermissionOption(obj.options);
+      let mode: 'all' | 'once' | 'reject' = 'all';
+      if (this.decidePermission) {
+        let decision: { allow: boolean; reason: string };
+        try {
+          decision = this.decidePermission(obj.toolCall);
+        } catch (err) {
+          decision = { allow: false, reason: `判定エラー: ${err instanceof Error ? err.message : String(err)}` };
+        }
+        mode = decision.allow ? 'once' : 'reject';
+        if (!decision.allow) {
+          const tc = (typeof obj.toolCall === 'object' && obj.toolCall !== null ? obj.toolCall : {}) as Record<string, unknown>;
+          const label = [tc.name, tc.title].filter((v) => typeof v === 'string' && v).join(' ').replace(/\r?\n/g, ' ').slice(0, 200);
+          this.log(`権限拒否: ${label} — ${decision.reason}`);
+        }
+      }
+      const chosen = pickPermissionOption(obj.options, mode);
       if (!chosen) {
+        if (mode === 'reject') {
+          this.sendResponseResult(id, { outcome: { outcome: 'cancelled' } });
+          return;
+        }
         this.sendResponseError(id, -32602, 'Invalid params: options missing');
         return;
       }

@@ -99,12 +99,21 @@ bot の人格やスキル・ルールはリポジトリ本体ではなく、環�
 | `BOT_ACP_COMMAND` | `acp` 時必須 | — | 子プロセスとして起動する ACP エージェントのコマンド |
 | `BOT_ACP_CWD` | 任意 | `BOT_WORKSPACE` | ACP エージェントの作業ディレクトリ |
 | `BOT_ACP_MODEL` | 任意 | エージェント既定 | 起動時に指定するモデル ID（エージェントが返した一覧にある場合のみ適用） |
+| `BOT_ACP_EFFORT` | 任意 | エージェント既定 | 思考の深さ（例: `low`）。エージェントが configOptions に思考レベル（`thought_level` / `effort`）の項目を出す場合だけ適用（OpenCode など）。モデル切り替え後にも再適用 |
+| `BOT_ACP_PERMISSION` | 任意 | `allowlist` | エージェントの権限確認の扱い。`allowlist` は下の許可リストに合う操作だけ許可し、ほかは拒否（OpenCode には `OPENCODE_CONFIG_CONTENT` で全操作を確認させる）。`allow-all` はすべて許可 |
+| `BOT_ACP_ALLOW_COMMANDS` | 任意 | （空） | `tool.ts` のほかに実行を許可するスクリプト（カンマ区切り、ワークスペース相対または絶対）。`bun`/`python <script> ...` の形だけ通り、`;` `&&` `\|` `>` `$(` などは拒否 |
+| `BOT_ACP_ALLOW_WRITE` | 任意 | （空） | `<repo>/.state/work` のほかに書き込みを許可するファイル・ディレクトリ（カンマ区切り） |
+| `BOT_ACP_ALLOW_READ` | 任意 | （空） | ワークスペース・リポジトリのほかに読み込みを許可するディレクトリ（`.env`・`.state/`（`work`/`inbox` を除く）・`Context/cache` は常に不可） |
+| `BOT_ACP_ALLOW_TOOLS` | 任意 | （空） | 条件なしで許可するツール名（カンマ区切り。例: `invoke_subagent`） |
+| `BOT_ACP_ALLOW_WEBSEARCH` | 任意 | `1` | Web 検索を許可するか |
+| `BOT_ACP_ALLOW_WEBFETCH` | 任意 | `0` | Web ページの取得を許可するか |
 | `BOT_ACP_INSTRUCTIONS` | 任意 | `<repo>/GEMINI_BRAIN.md` | 新規セッションの最初に読ませる指示書の絶対パス |
 | `BOT_ACP_PROMPT_TIMEOUT_SEC` | 任意 | `300` | 1 ターンのタイムアウト秒数（超えたら `session/cancel`） |
 | `BOT_ACP_MAX_TURNS` | 任意 | `200` | セッションを作り直すまでのターン数 |
 | `BOT_JOURNAL_TIME` | 任意 | `23:55` | `webhook` / `acp` モードで日誌を書く毎日の時刻（`HH:MM`、JST）。空文字で無効 |
 | `BOT_JOURNAL_ON_EXIT` | 任意 | `1` | `acp` モードの終了時（SIGINT / SIGTERM）に日誌を書いてから終了するか（`0` で無効） |
 | `BOT_JOURNAL_EXIT_TIMEOUT_SEC` | 任意 | `120` | 終了時の日誌を待つ最大秒数 |
+| `BOT_EMOJI_VIEW` | 任意 | `1` | `view_emoji`（カスタム絵文字の画像を `.state/inbox` に保存して見せる）を使えるか。`0` でオフ（`list_emojis` は常に使える） |
 
 ---
 

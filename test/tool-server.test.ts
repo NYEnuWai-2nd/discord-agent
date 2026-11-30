@@ -35,6 +35,14 @@ function createFakeTools(overrides: Partial<DiscordTools> = {}): {
       calls.push({ method: 'reply', args: a });
       return 'sent (id: 1001)';
     },
+    async listEmojis(a) {
+      calls.push({ method: 'listEmojis', args: a });
+      return '<:kusa:111>';
+    },
+    async viewEmoji(a) {
+      calls.push({ method: 'viewEmoji', args: a });
+      return 'saved';
+    },
     async react(a) {
       calls.push({ method: 'react', args: a });
       return 'reacted';

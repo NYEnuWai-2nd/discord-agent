@@ -75,6 +75,8 @@ export type DiscordTools = {
   downloadAttachment(a: { chat_id: string; message_id: string }): Promise<string>;
   fetchMessages(a: { channel: string; limit?: number }): Promise<string>;
   listMembers(a: { channel: string; memberId?: string; limit?: number }): Promise<string>;
+  listEmojis(a: { channel: string }): Promise<string>;
+  viewEmoji(a: { emoji: string }): Promise<string>;
   getMessageAuthor(chatId: string, messageId: string): Promise<{ authorId: string; content: string }>;
 };
 
@@ -485,6 +487,47 @@ export function createDiscord(opts: { env: Env; getConfig: () => BotConfig }): {
     async fetchMessages(a) {
       const { history } = await fetchChannelHistory(a.channel, a.limit ?? 20);
       return history;
+    },
+
+    async listEmojis(a) {
+      const { channel } = await resolveAllowedChannel(a.channel);
+      if (channel.isDMBased() || !('guildId' in channel) || !channel.guildId) {
+        throw new Error('list_emojis is only supported in server channels');
+      }
+      const emojis = (await client.rest.get(Routes.guildEmojis(channel.guildId))) as Array<{
+        id: string | null;
+        name: string | null;
+        animated?: boolean;
+        available?: boolean;
+      }>;
+      const usable = emojis.filter((e) => e.id && e.name && e.available !== false);
+      if (usable.length === 0) return '(no custom emojis)';
+      const lines = usable.map((e) => `${e.animated ? '<a:' : '<:'}${e.name}:${e.id}>${e.animated ? '  (animated)' : ''}`);
+      return [`${usable.length} custom emoji(s)。そのまま --text や react の --emoji に使える:`, ...lines].join('\n');
+    },
+
+    async viewEmoji(a) {
+      if (env.emojiView === false) {
+        throw new Error('絵文字の視認はオフです（BOT_EMOJI_VIEW=0）');
+      }
+      const m = /^(?:<a?:[A-Za-z0-9_~]+:)?(\d{5,25})>?$/.exec(a.emoji.trim());
+      if (!m) {
+        throw new Error(`invalid emoji: ${a.emoji}（<:name:id> か数字の ID を指定）`);
+      }
+      const id = m[1]!;
+      const res = await fetch(`https://cdn.discordapp.com/emojis/${id}.png?size=128`);
+      if (!res.ok) {
+        throw new Error(`failed to download emoji ${id}: HTTP ${res.status}`);
+      }
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength > MAX_ATTACHMENT_BYTES) {
+        throw new Error(`emoji ${id} is too large`);
+      }
+      const inboxDir = join(env.stateDir, 'inbox');
+      mkdirSync(inboxDir, { recursive: true });
+      const destPath = join(inboxDir, `emoji-${id}.png`);
+      writeFileSync(destPath, buf);
+      return `saved emoji image: ${destPath}（このファイルを読み込みツールで開いて見る）`;
     },
 
     async listMembers(a) {

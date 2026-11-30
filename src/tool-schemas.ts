@@ -43,6 +43,12 @@ export const toolShapes = {
       .optional()
       .describe('Maximum number of members to list (default 100, max 1000)'),
   },
+  list_emojis: {
+    channel: z.string().describe('Server Discord channel ID'),
+  },
+  view_emoji: {
+    emoji: z.string().describe('Custom emoji string <:name:id> or emoji ID'),
+  },
   set_state: {
     chat_id: z.string().describe('Discord channel ID where the instruction message was sent'),
     message_id: z.string().describe('Discord message ID instructing the state change'),

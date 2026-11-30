@@ -63,6 +63,20 @@ export function createDiscordMcpServer(tools: DiscordTools): McpSdkServerConfigW
       ),
 
       tool(
+        'list_emojis',
+        'List the custom emojis of the Discord server that an allowlisted channel belongs to.',
+        toolShapes.list_emojis,
+        (args) => wrapTool('list_emojis', () => tools.listEmojis(args)),
+      ),
+
+      tool(
+        'view_emoji',
+        'Download a custom emoji image (<:name:id> or id) into the inbox and return its path, so you can look at it. Disabled when BOT_EMOJI_VIEW=0.',
+        toolShapes.view_emoji,
+        (args) => wrapTool('view_emoji', () => tools.viewEmoji(args)),
+      ),
+
+      tool(
         'list_members',
         'List members of a Discord server channel or look up a single member by user_id (default 100, max 1000). Listing all members requires Server Members Intent.',
         toolShapes.list_members,

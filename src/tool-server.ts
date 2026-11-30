@@ -82,6 +82,10 @@ const TOOL_HANDLERS: Record<string, ToolHandler> = {
       limit: args.limit,
     }),
   ),
+  list_emojis: makeHandler(z.object(toolShapes.list_emojis), (ctx, args) =>
+    ctx.tools.listEmojis(args),
+  ),
+  view_emoji: makeHandler(z.object(toolShapes.view_emoji), (ctx, args) => ctx.tools.viewEmoji(args)),
   set_state: makeHandler(z.object(toolShapes.set_state), (ctx, args) => {
     const { workspace, getConfig } = requireWorkspaceAndConfig(ctx);
     return setState({ tools: ctx.tools, workspace, getConfig }, args);

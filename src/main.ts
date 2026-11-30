@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createAcpBrain, type AcpBrain } from './acp-brain.ts';
+import { buildPermissionPolicy, decidePermission, OPENCODE_ASK_ALL_CONFIG } from './acp-permission.ts';
 import { runAgentForever } from './agent.ts';
 import { loadAcpEnv, loadConfig, loadEnv, resolveBrainKind, type AcpEnv, type BrainKind, type Env } from './config.ts';
 import { createDiscord } from './discord.ts';
@@ -24,6 +26,39 @@ function jstPrefix(): string {
 
 /** take.ts --wait の心拍がこれより新しければ Gemini は常駐中とみなす（処理中の 1 件ぶんの時間も見込む） */
 const RESIDENT_FRESH_MS = 90_000;
+
+/** ACP の権限判定と、子プロセス（OpenCode）に毎回確認させる設定を組み立てる */
+function acpPermissionOptions(
+  acpEnv: AcpEnv,
+  workspace: string,
+): { decidePermission?: (toolCall: unknown) => { allow: boolean; reason: string }; childEnv?: Record<string, string> } {
+  if (acpEnv.permission === 'allow-all') {
+    console.warn(`${jstPrefix()} 警告: 権限はすべて許可（BOT_ACP_PERMISSION=allow-all）`);
+    return {};
+  }
+  const policy = buildPermissionPolicy({
+    mode: 'allowlist',
+    repoRoot: resolve(dirname(fileURLToPath(import.meta.url)), '..'),
+    workspace,
+    cwd: acpEnv.cwd,
+    extraCommands: acpEnv.allowCommands,
+    extraWrite: acpEnv.allowWrite,
+    extraRead: acpEnv.allowRead,
+    extraTools: acpEnv.allowTools,
+    allowWebSearch: acpEnv.allowWebSearch,
+    allowWebFetch: acpEnv.allowWebFetch,
+  });
+  console.log(
+    `${jstPrefix()} 権限: 許可リスト（実行可: ${policy.commandScripts.length} スクリプト / 書き込み可: ${policy.writeRoots.length} か所 / Web 検索: ${policy.allowWebSearch ? '可' : '不可'} / Web 取得: ${policy.allowWebFetch ? '可' : '不可'}）`,
+  );
+  const childEnv: Record<string, string> = {};
+  if (process.env.OPENCODE_CONFIG_CONTENT) {
+    console.warn(`${jstPrefix()} 警告: OPENCODE_CONFIG_CONTENT が設定済みのため上書きしません（OpenCode が確認なしで実行する場合があります）`);
+  } else {
+    childEnv.OPENCODE_CONFIG_CONTENT = OPENCODE_ASK_ALL_CONFIG;
+  }
+  return { decidePermission: (tc) => decidePermission(tc, policy), childEnv };
+}
 
 async function main(): Promise<void> {
   let env: Env;
@@ -331,6 +366,8 @@ async function main(): Promise<void> {
         cwd: acpEnv.cwd,
         stateDir: env.stateDir,
         model: acpEnv.model,
+        ...(acpEnv.effort ? { effort: acpEnv.effort } : {}),
+        ...acpPermissionOptions(acpEnv, env.workspace),
         instructionsPath: acpEnv.instructionsPath,
         stateFilePath: existsSync(join(env.workspace, '現在の状態.md')) ? join(env.workspace, '現在の状態.md') : undefined,
         warmup: true,

@@ -182,6 +182,8 @@ export type Env = {
   journalTime?: string;
   journalOnExit: boolean;
   journalExitTimeoutSec: number;
+  /** カスタム絵文字の画像を取得して見られるか（BOT_EMOJI_VIEW、既定 1）。未指定は true 扱い */
+  emojiView?: boolean;
 };
 
 /** 頭脳モード */
@@ -193,6 +195,15 @@ export type AcpEnv = {
   cwd: string;
   instructionsPath: string;
   model?: string;
+  effort?: string;
+  /** 権限の扱い（BOT_ACP_PERMISSION: allowlist / allow-all） */
+  permission: 'allowlist' | 'allow-all';
+  allowCommands: string[];
+  allowWrite: string[];
+  allowRead: string[];
+  allowTools: string[];
+  allowWebSearch: boolean;
+  allowWebFetch: boolean;
   promptTimeoutSec: number;
   maxTurns: number;
 };
@@ -303,6 +314,18 @@ export function loadEnv(env: Record<string, string | undefined> = process.env): 
     journalExitTimeoutSec = parsed;
   }
 
+  const rawEmojiView = env.BOT_EMOJI_VIEW?.trim();
+  let emojiView = true;
+  if (rawEmojiView !== undefined && rawEmojiView !== '') {
+    if (rawEmojiView === '1') {
+      emojiView = true;
+    } else if (rawEmojiView === '0') {
+      emojiView = false;
+    } else {
+      throw new Error(`Invalid BOT_EMOJI_VIEW "${rawEmojiView}": must be 0 or 1`);
+    }
+  }
+
   return {
     token,
     workspace,
@@ -315,6 +338,7 @@ export function loadEnv(env: Record<string, string | undefined> = process.env): 
     ...(journalTime !== undefined ? { journalTime } : {}),
     journalOnExit,
     journalExitTimeoutSec,
+    emojiView,
   };
 }
 
@@ -359,6 +383,20 @@ export function loadAcpEnv(
   ).replace(/\\/g, '/');
 
   const model = env.BOT_ACP_MODEL?.trim() || undefined;
+  const effort = env.BOT_ACP_EFFORT?.trim() || undefined;
+
+  const rawPermission = (env.BOT_ACP_PERMISSION?.trim() || 'allowlist').toLowerCase();
+  if (rawPermission !== 'allowlist' && rawPermission !== 'allow-all') {
+    throw new Error(`Invalid BOT_ACP_PERMISSION "${rawPermission}": allowlist または allow-all`);
+  }
+  const permission = rawPermission as 'allowlist' | 'allow-all';
+  const list = (v: string | undefined): string[] =>
+    (v ?? '').split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+  const flag = (v: string | undefined, def: boolean): boolean => {
+    const t = v?.trim();
+    if (!t) return def;
+    return t !== '0' && t.toLowerCase() !== 'false';
+  };
 
   let promptTimeoutSec = 300;
   const rawTimeout = env.BOT_ACP_PROMPT_TIMEOUT_SEC?.trim();
@@ -385,6 +423,14 @@ export function loadAcpEnv(
     cwd,
     instructionsPath,
     ...(model !== undefined ? { model } : {}),
+    ...(effort !== undefined ? { effort } : {}),
+    permission,
+    allowCommands: list(env.BOT_ACP_ALLOW_COMMANDS),
+    allowWrite: list(env.BOT_ACP_ALLOW_WRITE),
+    allowRead: list(env.BOT_ACP_ALLOW_READ),
+    allowTools: list(env.BOT_ACP_ALLOW_TOOLS),
+    allowWebSearch: flag(env.BOT_ACP_ALLOW_WEBSEARCH, true),
+    allowWebFetch: flag(env.BOT_ACP_ALLOW_WEBFETCH, false),
     promptTimeoutSec,
     maxTurns,
   };

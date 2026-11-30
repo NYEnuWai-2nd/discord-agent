@@ -18,6 +18,12 @@ export type AcpBrainOptions = {
   command: string;
   cwd: string;
   stateDir: string;
+  /** 思考の深さ（BOT_ACP_EFFORT） */
+  effort?: string;
+  /** 権限確認の判定（未指定ならすべて許可） */
+  decidePermission?: (toolCall: unknown) => { allow: boolean; reason: string };
+  /** 子プロセスに足す環境変数 */
+  childEnv?: Record<string, string>;
   model?: string;
   instructionsPath: string;
   stateFilePath?: string;
@@ -289,6 +295,9 @@ export function createAcpBrain(opts: AcpBrainOptions): AcpBrain {
             cwd: opts.cwd,
             stateDir: opts.stateDir,
             model: modelToStart,
+            ...(opts.effort ? { effort: opts.effort } : {}),
+            ...(opts.decidePermission ? { decidePermission: opts.decidePermission } : {}),
+            ...(opts.childEnv ? { childEnv: opts.childEnv } : {}),
             promptTimeoutSec,
             cancelGraceMs: opts.cancelGraceMs,
             fresh: attempt === 0 ? (opts.fresh ?? false) : false,

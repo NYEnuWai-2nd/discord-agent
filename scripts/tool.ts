@@ -22,6 +22,8 @@ export const HELP_TEXT = [
   '  download_attachment  --chat_id <id> --message_id <id>',
   '  fetch_messages       --channel <id> [--limit <n>]',
   '  list_members         --channel <id> [--user_id <id>] [--limit <n>]',
+  '  list_emojis          --channel <id>',
+  '  view_emoji           --emoji <<:name:id> | id>',
   '  set_state            --chat_id <id> --message_id <id> --key <key> --value <value>',
   '  add_person           --name <name> --user_id <id|不明> --description <text>',
   '  note_person          --user_id <id> --note <text>',
