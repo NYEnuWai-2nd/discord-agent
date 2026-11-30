@@ -121,6 +121,8 @@ export function startPatrol(opts: {
   fetchSnapshot: (channelId: string) => Promise<{ lite: MsgLite[]; history: string }>;
   handled: Set<string>;
   enqueue: (channels: { chatId: string; history: string }[]) => Promise<void>;
+  /** 新着が無くても巡回に含めるチャンネル（例: 編集・削除の通知が溜まっている） */
+  extraChannels?: () => string[];
   log: (msg: string) => void;
 }): { stop(): void } {
   let lastSeen = new Map<string, string>();
@@ -155,6 +157,14 @@ export function startPatrol(opts: {
       pruneHandled(opts.handled);
 
       if (silent) return;
+
+      const extra = (opts.extraChannels?.() ?? []).filter(
+        (id) => !changed.includes(id) && histories.has(id),
+      );
+      if (extra.length > 0) {
+        opts.log(`巡回: ${extra.length} チャンネルに編集・削除の通知`);
+        changed.push(...extra);
+      }
 
       if (changed.length > 0) {
         opts.log(`巡回: ${changed.length} チャンネルに新着`);

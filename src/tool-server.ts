@@ -64,7 +64,9 @@ function requireWorkspaceAndConfig(ctx: ToolRequestContext): {
 }
 
 const TOOL_HANDLERS: Record<string, ToolHandler> = {
-  reply: makeHandler(z.object(toolShapes.reply), (ctx, args) => ctx.tools.reply(args)),
+  reply: makeHandler(z.object(toolShapes.reply), (ctx, args) =>
+    ctx.tools.reply({ ...args, text: args.text ?? '' }),
+  ),
   react: makeHandler(z.object(toolShapes.react), (ctx, args) => ctx.tools.react(args)),
   edit_message: makeHandler(z.object(toolShapes.edit_message), (ctx, args) =>
     ctx.tools.editMessage(args),
@@ -86,6 +88,13 @@ const TOOL_HANDLERS: Record<string, ToolHandler> = {
     ctx.tools.listEmojis(args),
   ),
   view_emoji: makeHandler(z.object(toolShapes.view_emoji), (ctx, args) => ctx.tools.viewEmoji(args)),
+  list_stickers: makeHandler(z.object(toolShapes.list_stickers), (ctx, args) =>
+    ctx.tools.listStickers(args),
+  ),
+  view_sticker: makeHandler(z.object(toolShapes.view_sticker), (ctx, args) =>
+    ctx.tools.viewSticker(args),
+  ),
+  set_status: makeHandler(z.object(toolShapes.set_status), (ctx, args) => ctx.tools.setStatus(args)),
   set_state: makeHandler(z.object(toolShapes.set_state), (ctx, args) => {
     const { workspace, getConfig } = requireWorkspaceAndConfig(ctx);
     return setState({ tools: ctx.tools, workspace, getConfig }, args);
@@ -196,19 +205,38 @@ export function startToolServer(opts: {
   workspace: string;
   getConfig: () => BotConfig;
   modelControl?: ModelControl;
+  /** ツール 1 回ごとの所要時間（ミリ秒）と成否 */
+  onToolCall?: (name: string, ms: number, ok: boolean) => void;
 }): { port: number; stop(): void } {
   const token = randomBytes(32).toString('hex');
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
-    fetch(req) {
-      return handleToolRequest(req, {
+    async fetch(req) {
+      const startMs = performance.now();
+      const res = await handleToolRequest(req, {
         tools: opts.tools,
         token,
         workspace: opts.workspace,
         getConfig: opts.getConfig,
         modelControl: opts.modelControl,
       });
+      if (opts.onToolCall) {
+        const ms = performance.now() - startMs;
+        const name = decodeURIComponent(new URL(req.url).pathname.replace(/^\/tool\//, ''));
+        let ok = false;
+        try {
+          ok = res.status === 200 && ((await res.clone().json()) as { ok?: unknown }).ok === true;
+        } catch {
+          ok = false;
+        }
+        try {
+          opts.onToolCall(name, ms, ok);
+        } catch {
+          // 記録の失敗で応答を止めない
+        }
+      }
+      return res;
     },
   });
 

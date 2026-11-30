@@ -7,7 +7,13 @@ import { runAgentForever } from './agent.ts';
 import { loadAcpEnv, loadConfig, loadEnv, resolveBrainKind, type AcpEnv, type BrainKind, type Env } from './config.ts';
 import { createDiscord } from './discord.ts';
 import { Inbox } from './inbox.ts';
-import { collectAndEnqueueJournal, startDailyJournalScheduler, type JournalReason } from './journal.ts';
+import {
+  collectAndEnqueueJournal,
+  readRecentJournals,
+  startDailyJournalScheduler,
+  type JournalReason,
+} from './journal.ts';
+import { installFileLog } from './log-file.ts';
 import { hasPendingPatrol, startPatrol } from './patrol.ts';
 import { startToolServer } from './tool-server.ts';
 import { createDiscordMcpServer } from './tools.ts';
@@ -23,6 +29,12 @@ function jstPrefix(): string {
   }).format(new Date());
   return `[${time}]`;
 }
+
+/** tool.ts 1 回の bun 起動にかかる時間の目安（Windows で実測 約 125〜200ms） */
+const TOOL_STARTUP_MS = 150;
+
+/** ターン内のツール呼び出しの集計（ターン完了ログで使ってリセットする） */
+const toolStats = { count: 0, ms: 0 };
 
 /** take.ts --wait の心拍がこれより新しければ Gemini は常駐中とみなす（処理中の 1 件ぶんの時間も見込む） */
 const RESIDENT_FRESH_MS = 90_000;
@@ -73,6 +85,17 @@ async function main(): Promise<void> {
   // Agent SDK が起動する Claude プロセスは環境変数を引き継ぐ。
   // トークンが残っていると Bash の env 表示などで Discord に漏れうるので、読んだ直後に消す。
   delete process.env.DISCORD_BOT_TOKEN;
+
+  if (env.logFile !== false) {
+    const logDir = join(env.stateDir, 'logs');
+    try {
+      installFileLog(logDir);
+      console.log(`${jstPrefix()} ログ保存先: ${logDir}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`${jstPrefix()} 警告: ログファイルを用意できません: ${msg}`);
+    }
+  }
 
   const claudeMdPath = join(env.workspace, 'CLAUDE.md');
   if (!existsSync(claudeMdPath)) {
@@ -339,6 +362,11 @@ async function main(): Promise<void> {
   console.log(`${jstPrefix()} 頭脳: ${brain}`);
   if (brain === 'webhook' || brain === 'acp') {
     toolServer = startToolServer({
+      onToolCall: (name, ms, ok) => {
+        toolStats.count += 1;
+        toolStats.ms += ms;
+        console.log(`${jstPrefix()} ツール: ${name} ${(ms / 1000).toFixed(2)} 秒${ok ? '' : '（失敗）'}`);
+      },
       tools: discord.tools,
       stateDir: env.stateDir,
       workspace: env.workspace,
@@ -371,11 +399,21 @@ async function main(): Promise<void> {
         instructionsPath: acpEnv.instructionsPath,
         stateFilePath: existsSync(join(env.workspace, '現在の状態.md')) ? join(env.workspace, '現在の状態.md') : undefined,
         warmup: true,
+        recentJournal: () => readRecentJournals(env.workspace, 3),
         promptTimeoutSec: acpEnv.promptTimeoutSec,
         maxTurns: acpEnv.maxTurns,
         fresh: env.fresh,
         log: (msg) => console.log(`${jstPrefix()} ${msg}`),
         onTurnEnd: () => discord.stopTyping(),
+        turnSummary: (procMs) => {
+          const { count, ms } = toolStats;
+          toolStats.count = 0;
+          toolStats.ms = 0;
+          // ツール 1 回ごとに bun の起動ぶん（実測 約 0.15 秒）がツールサーバーの外でかかる
+          const startupMs = count * TOOL_STARTUP_MS;
+          const restMs = Math.max(0, procMs - ms - startupMs);
+          return `内訳: ツール ${count} 回 サーバー処理=${(ms / 1000).toFixed(1)} 起動(推定)=${(startupMs / 1000).toFixed(1)} モデル等=${(restMs / 1000).toFixed(1)}`;
+        },
       });
     }
 
@@ -386,15 +424,29 @@ async function main(): Promise<void> {
         getConfig: () => loadConfig(env.configPath),
         fetchSnapshot: (channelId) => discord.fetchSnapshot(channelId),
         handled,
-        enqueue: async (channels) => {
+        extraChannels: () => discord.changedChannels(),
+        enqueue: async (rawChannels) => {
           if (shuttingDown) return;
+          // 編集・削除の通知は、巡回に実際に載せる直前に取り出す（スキップされたら次の巡回に残る）
+          const withChanges = () =>
+            rawChannels.map((ch) => {
+              const changes = discord.takeChanges(ch.chatId);
+              return changes
+                ? {
+                    ...ch,
+                    history: `${ch.history}
+（前回の巡回以降の編集・削除。bot が見ていたメッセージ）
+${changes}`,
+                  }
+                : ch;
+            });
           if (brain === 'acp') {
             if (!acpBrain) return;
             if (acpBrain.hasPendingPatrol()) {
               console.log(`${jstPrefix()} 巡回: 未処理の patrol が残っているためスキップ`);
               return;
             }
-            acpBrain.enqueue({ kind: 'patrol', channels });
+            acpBrain.enqueue({ kind: 'patrol', channels: withChanges() });
             return;
           }
           if (hasPendingPatrol(pendingDir)) {
@@ -402,7 +454,7 @@ async function main(): Promise<void> {
             return;
           }
           const id = `${Date.now()}-patrol`;
-          await enqueueWebhookItem(id, { kind: 'patrol', channels });
+          await enqueueWebhookItem(id, { kind: 'patrol', channels: withChanges() });
         },
         log: (msg) => console.log(`${jstPrefix()} ${msg}`),
       });

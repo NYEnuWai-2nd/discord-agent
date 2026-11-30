@@ -17,6 +17,7 @@ export const HELP_TEXT = [
   '',
   '利用可能なツール:',
   '  reply                --chat_id <id> --text <text> [--reply_to <id>] [--files <path> ...] [--text-file <path>]',
+  '                       [--split 1]（空行で 2〜3 通に分けて送る） [--sticker <id> ...]（最大 3）',
   '  react                --chat_id <id> --message_id <id> --emoji <emoji>',
   '  edit_message         --chat_id <id> --message_id <id> --text <text> [--text-file <path>]',
   '  download_attachment  --chat_id <id> --message_id <id>',
@@ -24,6 +25,9 @@ export const HELP_TEXT = [
   '  list_members         --channel <id> [--user_id <id>] [--limit <n>]',
   '  list_emojis          --channel <id>',
   '  view_emoji           --emoji <<:name:id> | id>',
+  '  list_stickers        --channel <id>',
+  '  view_sticker         --sticker <id>',
+  '  set_status           --text <text> [--type custom|playing|listening|watching|competing] [--status online|idle|dnd]',
   '  set_state            --chat_id <id> --message_id <id> --key <key> --value <value>',
   '  add_person           --name <name> --user_id <id|不明> --description <text>',
   '  note_person          --user_id <id> --note <text>',
@@ -34,7 +38,7 @@ export const HELP_TEXT = [
 
 /**
  * コマンドライン引数をツール名と引数オブジェクトに分解する。
- * 最初の位置引数をツール名とし、--files は配列、limit は数値、それ以外は文字列として扱う。
+ * 最初の位置引数をツール名とし、--files と --sticker（→ stickers）は配列、limit は数値、split は真偽値、それ以外は文字列として扱う。
  */
 export function parseToolArgs(argv: string[]): { name: string; args: Record<string, unknown> } {
   let name: string | undefined;
@@ -60,12 +64,22 @@ export function parseToolArgs(argv: string[]): { name: string; args: Record<stri
     }
     const value = argv[++i]!;
 
-    if (key === 'files') {
-      const current = args.files;
+    if (key === 'files' || key === 'sticker') {
+      const field = key === 'files' ? 'files' : 'stickers';
+      const current = args[field];
       if (Array.isArray(current)) {
         current.push(value);
       } else {
-        args.files = [value];
+        args[field] = [value];
+      }
+    } else if (key === 'split') {
+      const v = value.trim().toLowerCase();
+      if (v === '1' || v === 'true') {
+        args.split = true;
+      } else if (v === '0' || v === 'false') {
+        args.split = false;
+      } else {
+        throw new Error(`--split は 1 か 0 です: ${value}`);
       }
     } else if (key === 'limit') {
       if (value.trim() === '') {
@@ -128,7 +142,7 @@ async function main(): Promise<void> {
   }
 
   const { name, args } = parsed;
-  if ((name === 'reply' || name === 'edit_message') && typeof args.text === 'string') {
+  if ((name === 'reply' || name === 'edit_message' || name === 'set_status') && typeof args.text === 'string') {
     if (BANNED.test(args.text)) {
       fail('本文に禁止語が含まれています。日本語（利用者など）に言い換えてください');
     }

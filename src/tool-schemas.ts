@@ -7,12 +7,20 @@ import { z } from 'zod';
 export const toolShapes = {
   reply: {
     chat_id: z.string().describe('Target Discord channel ID'),
-    text: z.string().describe('Message text to send'),
+    text: z.string().optional().describe('Message text to send (may be empty when sending only files or stickers)'),
     reply_to: z.string().optional().describe('Optional message ID to reply to'),
     files: z
       .array(z.string())
       .optional()
       .describe('Optional list of local file paths to attach (max 10 files, 25MB each)'),
+    split: z
+      .boolean()
+      .optional()
+      .describe('Split the text at blank lines into up to 3 messages, sent with short typing pauses'),
+    stickers: z
+      .array(z.string())
+      .optional()
+      .describe('Optional server sticker IDs to attach to the last message (max 3)'),
   },
   react: {
     chat_id: z.string().describe('Discord channel ID'),
@@ -48,6 +56,20 @@ export const toolShapes = {
   },
   view_emoji: {
     emoji: z.string().describe('Custom emoji string <:name:id> or emoji ID'),
+  },
+  list_stickers: {
+    channel: z.string().describe('Server Discord channel ID'),
+  },
+  view_sticker: {
+    sticker: z.string().describe('Sticker ID'),
+  },
+  set_status: {
+    text: z.string().describe('Status text (max 128 chars). Empty string clears it'),
+    type: z
+      .enum(['custom', 'playing', 'listening', 'watching', 'competing'])
+      .optional()
+      .describe('Activity type (default custom)'),
+    status: z.enum(['online', 'idle', 'dnd']).optional().describe('Online status (default online)'),
   },
   set_state: {
     chat_id: z.string().describe('Discord channel ID where the instruction message was sent'),

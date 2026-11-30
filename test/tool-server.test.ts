@@ -43,6 +43,18 @@ function createFakeTools(overrides: Partial<DiscordTools> = {}): {
       calls.push({ method: 'viewEmoji', args: a });
       return 'saved';
     },
+    async listStickers(a) {
+      calls.push({ method: 'listStickers', args: a });
+      return 'neko (id: 222)';
+    },
+    async viewSticker(a) {
+      calls.push({ method: 'viewSticker', args: a });
+      return 'saved sticker';
+    },
+    async setStatus(a) {
+      calls.push({ method: 'setStatus', args: a });
+      return 'status set';
+    },
     async react(a) {
       calls.push({ method: 'react', args: a });
       return 'reacted';
@@ -181,7 +193,7 @@ describe('handleToolRequest', () => {
     expect(nonObjectBody.ok).toBe(false);
 
     const missingField = await handleToolRequest(
-      makeRequest('/tool/reply', { body: JSON.stringify({ chat_id: '123' }) }),
+      makeRequest('/tool/reply', { body: JSON.stringify({ text: 'hi' }) }),
       { tools, token: TEST_TOKEN },
     );
     expect(missingField.status).toBe(400);

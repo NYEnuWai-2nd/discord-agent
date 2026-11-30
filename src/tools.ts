@@ -29,9 +29,9 @@ export function createDiscordMcpServer(tools: DiscordTools): McpSdkServerConfigW
     tools: [
       tool(
         'reply',
-        'Send a message to an allowlisted Discord channel or DM. Long text is automatically split at 2000 characters. Up to 10 local file paths can be attached on the first chunk (max 25MB per file).',
+        'Send a message to an allowlisted Discord channel or DM. Long text is automatically split at 2000 characters. Up to 10 local file paths can be attached on the first chunk (max 25MB per file). split=true sends blank-line-separated parts as up to 3 messages; stickers attaches server stickers to the last one.',
         toolShapes.reply,
-        (args) => wrapTool('reply', () => tools.reply(args)),
+        (args) => wrapTool('reply', () => tools.reply({ ...args, text: args.text ?? '' })),
       ),
 
       tool(
@@ -74,6 +74,27 @@ export function createDiscordMcpServer(tools: DiscordTools): McpSdkServerConfigW
         'Download a custom emoji image (<:name:id> or id) into the inbox and return its path, so you can look at it. Disabled when BOT_EMOJI_VIEW=0.',
         toolShapes.view_emoji,
         (args) => wrapTool('view_emoji', () => tools.viewEmoji(args)),
+      ),
+
+      tool(
+        'list_stickers',
+        'List the stickers of the Discord server that an allowlisted channel belongs to.',
+        toolShapes.list_stickers,
+        (args) => wrapTool('list_stickers', () => tools.listStickers(args)),
+      ),
+
+      tool(
+        'view_sticker',
+        'Download a sticker image into the inbox and return its path, so you can look at it. Disabled when BOT_EMOJI_VIEW=0.',
+        toolShapes.view_sticker,
+        (args) => wrapTool('view_sticker', () => tools.viewSticker(args)),
+      ),
+
+      tool(
+        'set_status',
+        "Set the bot's status shown in Discord (custom status by default). Empty text clears it.",
+        toolShapes.set_status,
+        (args) => wrapTool('set_status', () => tools.setStatus(args)),
       ),
 
       tool(

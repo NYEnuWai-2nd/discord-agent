@@ -35,8 +35,12 @@ export type AcpBrainOptions = {
   maxQueueSize?: number;
   log?: (msg: string) => void;
   onTurnEnd?: () => void;
+  /** ターン完了ログに添える内訳（処理時間ミリ秒を受け取る）。例: ツールの回数と合計時間 */
+  turnSummary?: (procMs: number) => string | undefined;
   /** 新しいセッションを作った直後に、指示書を読ませる準備ターンを 1 回送る */
   warmup?: boolean;
+  /** 新しいセッションの最初に添える直近の日誌（無ければ undefined） */
+  recentJournal?: () => string | undefined;
 };
 
 export type AcpBrain = {
@@ -88,6 +92,7 @@ export function formatAcpPrompt(
   instructionsPath: string,
   includeIntro: boolean,
   stateContent?: string,
+  journalContent?: string,
 ): string {
   let body: string;
   let footer = PROMPT_FOOTER;
@@ -148,6 +153,7 @@ export function formatAcpPrompt(
     parts.push(
       `最初に ${instructionsPath} を読み、ACP モードの節に従うこと。現在の状態は各発言の先頭に添付されるので、現在の状態.md を読み直す必要はない。`,
     );
+    if (journalContent) parts.push(formatJournalSection(journalContent));
   }
   if (stateContent !== undefined) {
     const trimmedState = stateContent.replace(/(?:\r?\n)+$/, '');
@@ -158,14 +164,24 @@ export function formatAcpPrompt(
   return parts.join('\n\n');
 }
 
+/** 直近の日誌を添える節 */
+function formatJournalSection(journalContent: string): string {
+  return `=== 直近の日誌（bot が添付。古い順。前のセッションまでの出来事の記憶として使う） ===\n${journalContent}`;
+}
+
 /** 新しいセッション直後の準備ターンで送る文 */
-export function formatWarmupPrompt(instructionsPath: string, stateContent?: string): string {
+export function formatWarmupPrompt(
+  instructionsPath: string,
+  stateContent?: string,
+  journalContent?: string,
+): string {
   const parts = [
     `準備: まず ${instructionsPath} を読み、ACP モードの節に従う準備をすること。指示書が最初に読むよう求めているファイル（CLAUDE.md、現在のペルソナなど）もここで読んでおく。現在の状態は下に添付しており、以後も各発言の先頭に添付されるので、現在の状態.md を読み直す必要はない。`,
   ];
   if (stateContent !== undefined) {
     parts.push(`=== 現在の状態（bot が添付。読み直し不要） ===\n${stateContent.replace(/(?:\r?\n)+$/, '')}`);
   }
+  if (journalContent) parts.push(formatJournalSection(journalContent));
   parts.push('Discord には何も送らない。最終回答は「準備完了」の 1 行だけ。');
   return parts.join('\n\n');
 }
@@ -240,6 +256,16 @@ export function createAcpBrain(opts: AcpBrainOptions): AcpBrain {
         resolve();
       };
     });
+  }
+
+  function readRecentJournal(): string | undefined {
+    try {
+      return opts.recentJournal?.();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log(`警告: 直近の日誌を読み込めません: ${msg}`);
+      return undefined;
+    }
   }
 
   function readStateFile(): string | undefined {
@@ -387,7 +413,9 @@ export function createAcpBrain(opts: AcpBrainOptions): AcpBrain {
         inTurn = true;
         const warmStartMs = Date.now();
         try {
-          const res = await activeClient.prompt(formatWarmupPrompt(opts.instructionsPath, readStateFile()));
+          const res = await activeClient.prompt(
+            formatWarmupPrompt(opts.instructionsPath, readStateFile(), readRecentJournal()),
+          );
           turnsInSession += 1;
           needsIntro = false;
           const sec = Math.max(0, (Date.now() - warmStartMs) / 1000).toFixed(1);
@@ -440,6 +468,7 @@ export function createAcpBrain(opts: AcpBrainOptions): AcpBrain {
         opts.instructionsPath,
         needsIntro,
         stateContent,
+        needsIntro ? readRecentJournal() : undefined,
       );
       needsIntro = false;
       inTurn = true;
@@ -450,9 +479,17 @@ export function createAcpBrain(opts: AcpBrainOptions): AcpBrain {
         const res = await activeClient.prompt(promptText);
         turnsInSession += 1;
         crashCount = 0;
-        const procSec = Math.max(0, (Date.now() - promptStartMs) / 1000).toFixed(1);
+        const procMs = Math.max(0, Date.now() - promptStartMs);
+        const procSec = (procMs / 1000).toFixed(1);
+        let extra = '';
+        try {
+          const s = opts.turnSummary?.(procMs);
+          if (s) extra = ` ${s}`;
+        } catch {
+          // 内訳の失敗は無視する
+        }
         log(
-          `ACP ターン完了: 種別=${kindLabel} 待ち=${waitSec} 処理=${procSec} stopReason=${res.stopReason}`,
+          `ACP ターン完了: 種別=${kindLabel} 待ち=${waitSec} 処理=${procSec} stopReason=${res.stopReason}${extra}`,
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

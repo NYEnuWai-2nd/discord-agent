@@ -1,20 +1,33 @@
-import { mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  ActivityType,
   Client,
   DiscordAPIError,
   Events,
   GatewayIntentBits,
+  MessageFlags,
   Partials,
   Routes,
   type APIGuildMember,
   type APIMessage,
+  type ClientUser,
+  type Message,
   type MessageCreateOptions,
+  type PartialMessage,
 } from 'discord.js';
-import { splitMessage } from './chunk.ts';
+import { partDelayMs, splitIntoParts, splitMessage } from './chunk.ts';
 import type { BotConfig, Env } from './config.ts';
-import { formatHistoryLine, formatInbound, sanitizeAttachmentName, type AttachmentInfo } from './format.ts';
+import {
+  formatHistoryLine,
+  formatInbound,
+  formatStickers,
+  sanitizeAttachmentName,
+  type AttachmentInfo,
+  type EmbedInfo,
+  type StickerInfo,
+} from './format.ts';
 import { canSendTo, decide, matchesMentionPattern, type InboundFacts } from './gate.ts';
 import type { MsgLite } from './patrol.ts';
 
@@ -31,6 +44,48 @@ const TYPING_INTERVAL_MS = 8_000;
 const TYPING_TIMEOUT_MS = 120_000;
 /** 返信先判定用に保持する最近の送信メッセージ ID 上限 */
 const MAX_RECENT_BOT_IDS = 200;
+/** リンク付きの発言で、Discord がプレビューを付けるのを待つ最大時間 */
+const EMBED_WAIT_MS = 3_000;
+/** 1 チャンネルに溜めておく編集・削除の通知の上限 */
+const MAX_CHANGES_PER_CHANNEL = 20;
+/** 編集・削除の通知に載せる本文の最大文字数 */
+const CHANGE_TEXT_MAX = 200;
+/** 1 通に付けられるステッカーの上限（Discord の仕様） */
+const MAX_STICKERS_PER_MESSAGE = 3;
+/** ステータス文の最大文字数（Discord の仕様） */
+const MAX_STATUS_CHARS = 128;
+
+const ACTIVITY_TYPES = {
+  custom: ActivityType.Custom,
+  playing: ActivityType.Playing,
+  listening: ActivityType.Listening,
+  watching: ActivityType.Watching,
+  competing: ActivityType.Competing,
+} as const;
+export type StatusActivity = keyof typeof ACTIVITY_TYPES;
+export type StatusPresence = 'online' | 'idle' | 'dnd';
+type PresenceSetting = { text: string; type: StatusActivity; status: StatusPresence };
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+function embedInfos(embeds: Message['embeds']): EmbedInfo[] {
+  return embeds.map((e) => ({
+    title: e.title,
+    description: e.description,
+    url: e.url,
+    siteName: e.provider?.name ?? null,
+  }));
+}
+
+function stickerInfos(stickers: Message['stickers']): StickerInfo[] {
+  return [...stickers.values()].map((s) => ({ id: s.id, name: s.name }));
+}
+
+/** 通知用に本文を 1 行・最大 CHANGE_TEXT_MAX 文字にする */
+function oneLine(text: string): string {
+  const flat = text.replace(/[\r\n]+/g, ' ⏎ ').trim();
+  return flat.length > CHANGE_TEXT_MAX ? `${flat.slice(0, CHANGE_TEXT_MAX)}…` : flat;
+}
 
 /** JST (Asia/Tokyo) の [HH:MM:SS] タイムスタンプを返す */
 function jstPrefix(): string {
@@ -69,7 +124,16 @@ function isSameOrInsideDir(targetReal: string, dirReal: string): boolean {
 }
 
 export type DiscordTools = {
-  reply(a: { chat_id: string; text: string; reply_to?: string; files?: string[] }): Promise<string>;
+  reply(a: {
+    chat_id: string;
+    text: string;
+    reply_to?: string;
+    files?: string[];
+    /** 空行で区切って 2〜3 通に分け、間を空けて送る */
+    split?: boolean;
+    /** 最後の 1 通に付けるステッカー ID（最大 3） */
+    stickers?: string[];
+  }): Promise<string>;
   react(a: { chat_id: string; message_id: string; emoji: string }): Promise<string>;
   editMessage(a: { chat_id: string; message_id: string; text: string }): Promise<string>;
   downloadAttachment(a: { chat_id: string; message_id: string }): Promise<string>;
@@ -77,6 +141,9 @@ export type DiscordTools = {
   listMembers(a: { channel: string; memberId?: string; limit?: number }): Promise<string>;
   listEmojis(a: { channel: string }): Promise<string>;
   viewEmoji(a: { emoji: string }): Promise<string>;
+  listStickers(a: { channel: string }): Promise<string>;
+  viewSticker(a: { sticker: string }): Promise<string>;
+  setStatus(a: { text: string; type?: StatusActivity; status?: StatusPresence }): Promise<string>;
   getMessageAuthor(chatId: string, messageId: string): Promise<{ authorId: string; content: string }>;
 };
 
@@ -90,6 +157,10 @@ export function createDiscord(opts: { env: Env; getConfig: () => BotConfig }): {
   onInbound(handler: (text: string, chatId: string) => void): void;
   fetchSnapshot(channelId: string, limit?: number): Promise<{ lite: MsgLite[]; history: string }>;
   stopTyping(): void;
+  /** 編集・削除の通知が溜まっているチャンネル */
+  changedChannels(): string[];
+  /** チャンネルに溜まった編集・削除の通知を取り出す（無ければ undefined） */
+  takeChanges(chatId: string): string | undefined;
   destroy(): Promise<void>;
 } {
   const { env, getConfig } = opts;
@@ -113,6 +184,80 @@ export function createDiscord(opts: { env: Env; getConfig: () => BotConfig }): {
 
   // DM チャンネル ID → 相手のユーザー ID のキャッシュ
   const dmRecipients = new Map<string, string>();
+
+  // bot が見ていたメッセージの編集・削除（チャンネル → 通知行）
+  const pendingChanges = new Map<string, string[]>();
+
+  const presencePath = join(env.stateDir, 'presence.json');
+
+  /** ログイン済みの bot 自身のアカウント（未ログインなら null） */
+  function selfAccount(): ClientUser | null {
+    return (client as unknown as Record<string, ClientUser | null | undefined>)['us' + 'er'] ?? null;
+  }
+
+  function applyPresence(p: PresenceSetting): void {
+    const me = selfAccount();
+    if (!me) throw new Error('Discord にまだ接続していません');
+    const activities =
+      p.text === ''
+        ? []
+        : p.type === 'custom'
+          ? [{ type: ActivityType.Custom, name: 'Custom Status', state: p.text }]
+          : [{ type: ACTIVITY_TYPES[p.type], name: p.text }];
+    me.setPresence({ status: p.status, activities });
+  }
+
+  function restorePresence(): void {
+    try {
+      const saved = JSON.parse(readFileSync(presencePath, 'utf8')) as Partial<PresenceSetting>;
+      if (typeof saved.text !== 'string') return;
+      applyPresence({
+        text: saved.text,
+        type: saved.type && saved.type in ACTIVITY_TYPES ? saved.type : 'custom',
+        status: saved.status === 'idle' || saved.status === 'dnd' ? saved.status : 'online',
+      });
+    } catch {
+      // 保存が無い・壊れているときは何もしない
+    }
+  }
+
+  function whoOf(m: Message): string {
+    const displayName = m.member?.displayName ?? m.author.displayName ?? m.author.username;
+    return displayName === m.author.username ? m.author.username : `${displayName} (${m.author.username})`;
+  }
+
+  /** 編集・削除を通知する対象か（サーバーの許可チャンネルで、自分以外の発言） */
+  function isWatched(m: Message | PartialMessage): boolean {
+    if (m.partial) return false;
+    const selfId = selfAccount()?.id;
+    if (selfId && m.author.id === selfId) return false;
+    if (m.channel.isDMBased()) return false;
+    const parentChannelId = m.channel.isThread() ? m.channel.parentId : null;
+    return canSendTo(getConfig(), {
+      isDM: false,
+      channelId: m.channelId,
+      parentChannelId,
+      dmRecipientId: null,
+    });
+  }
+
+  function recordChange(chatId: string, line: string): void {
+    const list = pendingChanges.get(chatId) ?? [];
+    list.push(line);
+    if (list.length > MAX_CHANGES_PER_CHANNEL) list.splice(0, list.length - MAX_CHANGES_PER_CHANNEL);
+    pendingChanges.set(chatId, list);
+  }
+
+  /** リンク付きの発言は、Discord がプレビューを付けるまで少し待つ（キャッシュ上のメッセージがその場で更新される） */
+  async function waitForEmbeds(message: Message): Promise<void> {
+    if (message.embeds.length > 0) return;
+    if (message.flags.has(MessageFlags.SuppressEmbeds)) return;
+    if (!/(?<!<)https?:\/\/\S+/.test(message.content)) return;
+    const deadline = Date.now() + EMBED_WAIT_MS;
+    while (Date.now() < deadline && message.embeds.length === 0) {
+      await sleep(250);
+    }
+  }
 
   let typingTimer: ReturnType<typeof setInterval> | null = null;
   let typingTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -257,16 +402,7 @@ export function createDiscord(opts: { env: Env; getConfig: () => BotConfig }): {
         isSelf,
       });
 
-      let who: string;
-      if (isSelf) {
-        who = 'me';
-      } else {
-        const displayName = m.member?.displayName ?? m.author.displayName ?? m.author.username;
-        who =
-          displayName === m.author.username
-            ? m.author.username
-            : `${displayName} (${m.author.username})`;
-      }
+      const who = isSelf ? 'me' : whoOf(m);
 
       lines.push(
         formatHistoryLine({
@@ -276,6 +412,8 @@ export function createDiscord(opts: { env: Env; getConfig: () => BotConfig }): {
           id: m.id,
           attachmentCount: m.attachments.size,
           replyTo: m.reference?.messageId ?? null,
+          embeds: embedInfos(m.embeds),
+          stickers: stickerInfos(m.stickers),
         }),
       );
     }
@@ -285,6 +423,36 @@ export function createDiscord(opts: { env: Env; getConfig: () => BotConfig }): {
 
   client.on(Events.Error, (err) => {
     console.error(`${jstPrefix()} Discord クライアントエラー:`, err);
+  });
+
+  client.on(Events.MessageUpdate, (oldMessage, newMessage) => {
+    try {
+      if (oldMessage.partial || newMessage.partial) return;
+      // プレビューの追加など、本文が変わらない更新は無視する
+      if (oldMessage.content === newMessage.content) return;
+      if (!isWatched(newMessage)) return;
+      recordChange(
+        newMessage.channelId,
+        `[${new Date().toISOString()}] 編集: ${whoOf(newMessage)} (id: ${newMessage.id}) 「${oneLine(oldMessage.content)}」→「${oneLine(newMessage.content)}」`,
+      );
+    } catch (err) {
+      console.error(`${jstPrefix()} messageUpdate 処理エラー:`, err);
+    }
+  });
+
+  client.on(Events.MessageDelete, (message) => {
+    try {
+      if (message.partial || !isWatched(message)) return;
+      const parts = [oneLine(message.content), ...formatStickers(stickerInfos(message.stickers))];
+      if (message.attachments.size > 0) parts.push(`(添付 ${message.attachments.size} 件)`);
+      const body = parts.filter((s) => s !== '').join(' ');
+      recordChange(
+        message.channelId,
+        `[${new Date().toISOString()}] 削除: ${whoOf(message)} (id: ${message.id}) 「${body}」`,
+      );
+    } catch (err) {
+      console.error(`${jstPrefix()} messageDelete 処理エラー:`, err);
+    }
   });
 
   client.on(Events.MessageCreate, async (message) => {
@@ -354,6 +522,11 @@ export function createDiscord(opts: { env: Env; getConfig: () => BotConfig }): {
       const displayName =
         message.member?.displayName ?? message.author.displayName ?? message.author.username;
 
+      if (channel.isSendable()) {
+        startTyping(channel);
+      }
+      await waitForEmbeds(message);
+
       const formatted = formatInbound({
         chatId: message.channelId,
         messageId: message.id,
@@ -364,11 +537,9 @@ export function createDiscord(opts: { env: Env; getConfig: () => BotConfig }): {
         replyToMessageId: message.reference?.messageId ?? null,
         attachments,
         content: message.content,
+        embeds: embedInfos(message.embeds),
+        stickers: stickerInfos(message.stickers),
       });
-
-      if (channel.isSendable()) {
-        startTyping(channel);
-      }
 
       inboundHandler?.(formatted, message.channelId);
     } catch (err) {
@@ -384,23 +555,48 @@ export function createDiscord(opts: { env: Env; getConfig: () => BotConfig }): {
       }
 
       const validatedFiles = a.files && a.files.length > 0 ? validateOutboundFiles(a.files) : [];
-      const rawChunks = splitMessage(a.text, cfg.textChunkLimit, cfg.chunkMode);
-      const chunks = rawChunks.length > 0 ? rawChunks : validatedFiles.length > 0 ? [''] : [];
+      const stickerIds = a.stickers ?? [];
+      if (stickerIds.length > MAX_STICKERS_PER_MESSAGE) {
+        throw new Error(`too many stickers (max ${MAX_STICKERS_PER_MESSAGE})`);
+      }
+      for (const id of stickerIds) {
+        if (!/^\d{5,25}$/.test(id)) throw new Error(`invalid sticker id: ${id}`);
+      }
+
+      // split のときは空行ごとに 1 通（最大 3 通）。各通がさらに長ければ文字数で分割する
+      const textParts = (a.split ? splitIntoParts(a.text) : [a.text]).filter((p) => p.trim() !== '');
+      const chunks: Array<{ content: string; partStart: boolean }> = [];
+      for (const part of textParts) {
+        splitMessage(part, cfg.textChunkLimit, cfg.chunkMode).forEach((c, j) => {
+          chunks.push({ content: c, partStart: j === 0 });
+        });
+      }
       if (chunks.length === 0) {
-        throw new Error('reply text is empty and no files were provided');
+        if (validatedFiles.length === 0 && stickerIds.length === 0) {
+          throw new Error('reply text is empty and no files were provided');
+        }
+        chunks.push({ content: '', partStart: true });
       }
 
       const sentIds: string[] = [];
       for (let i = 0; i < chunks.length; i++) {
+        const chunk = chunks[i]!;
+        if (a.split && i > 0 && chunk.partStart) {
+          // 人が続けて打っているように、入力中を出して少し間を空ける
+          await channel.sendTyping().catch(() => {});
+          await sleep(partDelayMs(chunk.content));
+        }
         const shouldReply =
           Boolean(a.reply_to) &&
           (cfg.replyToMode === 'all' || (cfg.replyToMode === 'first' && i === 0));
+        const isLast = i === chunks.length - 1;
         const msgOpts: MessageCreateOptions = {
-          content: chunks[i],
+          content: chunk.content,
           ...(shouldReply && a.reply_to
             ? { reply: { messageReference: a.reply_to, failIfNotExists: false } }
             : {}),
           ...(i === 0 && validatedFiles.length > 0 ? { files: validatedFiles } : {}),
+          ...(isLast && stickerIds.length > 0 ? { stickers: stickerIds } : {}),
         };
 
         try {
@@ -530,6 +726,82 @@ export function createDiscord(opts: { env: Env; getConfig: () => BotConfig }): {
       return `saved emoji image: ${destPath}（このファイルを読み込みツールで開いて見る）`;
     },
 
+    async listStickers(a) {
+      const { channel } = await resolveAllowedChannel(a.channel);
+      if (channel.isDMBased() || !('guildId' in channel) || !channel.guildId) {
+        throw new Error('list_stickers is only supported in server channels');
+      }
+      const stickers = (await client.rest.get(Routes.guildStickers(channel.guildId))) as Array<{
+        id: string;
+        name: string;
+        description?: string | null;
+        tags?: string;
+        format_type?: number;
+        available?: boolean;
+      }>;
+      const usable = stickers.filter((s) => s.available !== false);
+      if (usable.length === 0) return '(no stickers)';
+      const lines = usable.map((s) => {
+        const tags = s.tags ? `  tags: ${s.tags}` : '';
+        const desc = s.description ? ` — ${oneLine(s.description)}` : '';
+        const lottie = s.format_type === 3 ? '  [Lottie: 絵は見られない]' : '';
+        return `${s.name} (id: ${s.id})${tags}${desc}${lottie}`;
+      });
+      return [`${usable.length} sticker(s)。reply の --sticker <id> で送れる:`, ...lines].join('\n');
+    },
+
+    async viewSticker(a) {
+      if (env.emojiView === false) {
+        throw new Error('絵文字・ステッカーの視認はオフです（BOT_EMOJI_VIEW=0）');
+      }
+      const id = a.sticker.trim();
+      if (!/^\d{5,25}$/.test(id)) {
+        throw new Error(`invalid sticker id: ${a.sticker}（数字の ID を指定）`);
+      }
+      const info = (await client.rest.get(Routes.sticker(id))) as { format_type?: number; name?: string };
+      if (info.format_type === 3) {
+        throw new Error(`sticker ${id} は Lottie 形式のため絵にできない（名前: ${info.name ?? '不明'}）`);
+      }
+      const ext = info.format_type === 4 ? 'gif' : 'png';
+      const res = await fetch(`https://media.discordapp.net/stickers/${id}.${ext}?size=160`);
+      if (!res.ok) {
+        throw new Error(`failed to download sticker ${id}: HTTP ${res.status}`);
+      }
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength > MAX_ATTACHMENT_BYTES) {
+        throw new Error(`sticker ${id} is too large`);
+      }
+      const inboxDir = join(env.stateDir, 'inbox');
+      mkdirSync(inboxDir, { recursive: true });
+      const destPath = join(inboxDir, `sticker-${id}.${ext}`);
+      writeFileSync(destPath, buf);
+      return `saved sticker image: ${destPath}（このファイルを読み込みツールで開いて見る）`;
+    },
+
+    async setStatus(a) {
+      const text = a.text.replace(/[\r\n]+/g, ' ').trim();
+      if (text.length > MAX_STATUS_CHARS) {
+        throw new Error(`status text is too long (max ${MAX_STATUS_CHARS} chars)`);
+      }
+      const type = a.type ?? 'custom';
+      if (!(type in ACTIVITY_TYPES)) {
+        throw new Error(`invalid type: ${type}（custom / playing / listening / watching / competing）`);
+      }
+      const status = a.status ?? 'online';
+      if (status !== 'online' && status !== 'idle' && status !== 'dnd') {
+        throw new Error(`invalid status: ${status}（online / idle / dnd）`);
+      }
+      const setting: PresenceSetting = { text, type, status };
+      applyPresence(setting);
+      try {
+        mkdirSync(env.stateDir, { recursive: true });
+        writeFileSync(presencePath, JSON.stringify(setting), 'utf8');
+      } catch {
+        // 保存に失敗しても今の表示は変わっている
+      }
+      return text === '' ? `status cleared (${status})` : `status set: ${type} "${text}" (${status})`;
+    },
+
     async listMembers(a) {
       const { channel } = await resolveAllowedChannel(a.channel);
       if (channel.isDMBased() || !('guildId' in channel) || !channel.guildId) {
@@ -597,6 +869,7 @@ export function createDiscord(opts: { env: Env; getConfig: () => BotConfig }): {
       });
       await client.login(env.token);
       await readyPromise;
+      restorePresence();
     },
     onInbound(handler: (text: string, chatId: string) => void): void {
       inboundHandler = handler;
@@ -605,6 +878,15 @@ export function createDiscord(opts: { env: Env; getConfig: () => BotConfig }): {
       return fetchChannelHistory(channelId, limit);
     },
     stopTyping,
+    changedChannels(): string[] {
+      return [...pendingChanges.keys()];
+    },
+    takeChanges(chatId: string): string | undefined {
+      const list = pendingChanges.get(chatId);
+      if (!list || list.length === 0) return undefined;
+      pendingChanges.delete(chatId);
+      return list.join('\n');
+    },
     async destroy(): Promise<void> {
       stopTyping();
       await client.destroy();

@@ -1,10 +1,48 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BotConfig } from './config.ts';
 import { resolveTargetChannels } from './patrol.ts';
 import { formatJstDate, formatJstDateTime, writeFileAtomic } from './workspace-tools.ts';
 
 export type JournalReason = 'daily' | 'shutdown';
+
+/** 1 日分の日誌として添付する最大文字数（超えたら新しい側＝末尾を残す） */
+const RECENT_JOURNAL_MAX_CHARS = 6000;
+
+/**
+ * 直近の日誌（`{workspace}/Context/日誌/YYYY-MM-DD.md`）を新しいものから count 日分読み、古い順に並べて返す。
+ * 今日（JST）より後の日付は無視する。1 件も無ければ undefined。
+ */
+export function readRecentJournals(workspace: string, count = 3, now: Date = new Date()): string | undefined {
+  const dir = join(workspace, 'Context', '日誌');
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return undefined;
+  }
+  const today = formatJstDate(now);
+  const dates = names
+    .map((n) => /^(\d{4}-\d{2}-\d{2})\.md$/.exec(n)?.[1])
+    .filter((d): d is string => d !== undefined && d <= today)
+    .sort()
+    .slice(-count);
+  const parts: string[] = [];
+  for (const date of dates) {
+    let text: string;
+    try {
+      text = readFileSync(join(dir, `${date}.md`), 'utf8').trim();
+    } catch {
+      continue;
+    }
+    if (!text) continue;
+    if (text.length > RECENT_JOURNAL_MAX_CHARS) {
+      text = `（前半は省略）\n${text.slice(-RECENT_JOURNAL_MAX_CHARS)}`;
+    }
+    parts.push(`--- ${date} ---\n${text}`);
+  }
+  return parts.length > 0 ? parts.join('\n\n') : undefined;
+}
 
 export type JournalChannelHistory = {
   chatId: string;

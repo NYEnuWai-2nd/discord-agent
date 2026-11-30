@@ -52,6 +52,15 @@ function createStubTools(authorId: string): DiscordTools {
     async viewEmoji() {
       return '';
     },
+    async listStickers() {
+      return '';
+    },
+    async viewSticker() {
+      return '';
+    },
+    async setStatus() {
+      return '';
+    },
     async editMessage() {
       return '';
     },

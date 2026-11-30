@@ -184,6 +184,8 @@ export type Env = {
   journalExitTimeoutSec: number;
   /** カスタム絵文字の画像を取得して見られるか（BOT_EMOJI_VIEW、既定 1）。未指定は true 扱い */
   emojiView?: boolean;
+  /** ログを {stateDir}/logs にも残すか（BOT_LOG_FILE、既定 1）。未指定は true 扱い */
+  logFile?: boolean;
 };
 
 /** 頭脳モード */
@@ -326,6 +328,18 @@ export function loadEnv(env: Record<string, string | undefined> = process.env): 
     }
   }
 
+  const rawLogFile = env.BOT_LOG_FILE?.trim();
+  let logFile = true;
+  if (rawLogFile !== undefined && rawLogFile !== '') {
+    if (rawLogFile === '1') {
+      logFile = true;
+    } else if (rawLogFile === '0') {
+      logFile = false;
+    } else {
+      throw new Error(`Invalid BOT_LOG_FILE "${rawLogFile}": must be 0 or 1`);
+    }
+  }
+
   return {
     token,
     workspace,
@@ -339,6 +353,7 @@ export function loadEnv(env: Record<string, string | undefined> = process.env): 
     journalOnExit,
     journalExitTimeoutSec,
     emojiView,
+    logFile,
   };
 }
 

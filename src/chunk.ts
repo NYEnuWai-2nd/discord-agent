@@ -1,3 +1,23 @@
+/** 分割送信の最大通数 */
+export const MAX_SPLIT_PARTS = 3;
+
+/**
+ * 「分けて送る」ときの区切り: 空行で分け、MAX_SPLIT_PARTS を超えた分は最後の 1 通にまとめる。
+ */
+export function splitIntoParts(text: string, maxParts = MAX_SPLIT_PARTS): string[] {
+  const parts = text
+    .split(/\n[ \t]*\n+/)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  if (parts.length <= maxParts) return parts;
+  return [...parts.slice(0, maxParts - 1), parts.slice(maxParts - 1).join('\n\n')];
+}
+
+/** 次の 1 通を送るまでの間（打っているように見せる。0.8〜3 秒） */
+export function partDelayMs(part: string): number {
+  return Math.min(3000, Math.max(800, 500 + part.length * 30));
+}
+
 /**
  * メッセージを指定文字数以下で分割する。
  */
